@@ -48,24 +48,31 @@ has() { grep -Eq "^ *- id: *['\"]?$1['\"]? *(#.*)?$" "$CONF"; }
 
 mkdir -p "$PROFILE/dsh-ru-media"
 cp "$REPO"/dsh-ru-media/* "$PROFILE/dsh-ru-media/"
+
+# С коротким путём к плагину приложение не сохраняет выбор модели для картинок, поэтому пишем полный адрес.
+SHORT='name: ./dsh-ru-media/index.js'
+FULL="name: file://$(perl -e '$_ = shift; s/([^A-Za-z0-9\/._~-])/sprintf("%%%02X", ord $1)/ge; print' \
+  "$(cd "$PROFILE/dsh-ru-media" && pwd)/index.js")"
 if [ ! -f "$CONF" ] || [ -z "$(sed -E 's/#.*//' "$CONF" | tr -d '[:space:]' | sed 's/^\[\]$//')" ]; then
   cp "$SRC" "$CONF"
   echo "Настройки добавлены: $CONF"
 else
   add=()
   for id in locale llm-pi-ai ru-media; do has "$id" || add+=("$id"); done
-  if [ "${#add[@]}" -gt 0 ]; then
+  if [ "${#add[@]}" -gt 0 ] || grep -qF "$SHORT" "$CONF"; then
     backup="$CONF.backup-$(date +%Y%m%d-%H%M%S)"
     cp -p "$CONF" "$backup"
     [ -z "$(tail -c 1 "$CONF")" ] || echo >> "$CONF"
-    for id in "${add[@]}"; do block "$id" >> "$CONF"; done
-    echo "Добавлено: ${add[*]}. Прежние настройки сохранены в $backup"
+    for id in ${add[@]+"${add[@]}"}; do block "$id" >> "$CONF"; done
+    [ "${#add[@]}" = 0 ] || echo "Добавлено: ${add[*]}."
+    echo "Настройки обновлены, прежние сохранены в $backup"
   fi
   if ! grep -q 'api.openuncensored.com' "$CONF"; then
     echo "У вас уже настроены свои поставщики моделей, их я не менял."
     echo "Добавьте блок openuncensored из $SRC в раздел providers файла $CONF вручную."
   fi
 fi
+SHORT="$SHORT" FULL="$FULL" perl -pi -e 's/\Q$ENV{SHORT}\E/$ENV{FULL}/' "$CONF"
 
 has_key() { [ -f "$KEYS" ] && grep -Eq "^ +['\"]?$1['\"]? *:" "$KEYS"; }
 

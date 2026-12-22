@@ -89,7 +89,10 @@ try {
             Invoke-WebRequest -UseBasicParsing -Uri "$RepoUrl/$file" -OutFile (Join-Path $source $file)
         }
     }
-    $new = [IO.File]::ReadAllText((Join-Path $source 'cordis.patch.yml')) -replace "`r`n", "`n"
+    # С коротким путём к плагину приложение не сохраняет выбор модели для картинок, поэтому пишем полный адрес.
+    $short = 'name: ./dsh-ru-media/index.js'
+    $full = 'name: ' + ([Uri](Join-Path $ProfileDir 'dsh-ru-media\index.js')).AbsoluteUri
+    $new = ([IO.File]::ReadAllText((Join-Path $source 'cordis.patch.yml')) -replace "`r`n", "`n").Replace($short, $full)
 
     $app = Find-App
     $setup = $null
@@ -113,16 +116,17 @@ try {
         Write-Host "Настройки добавлены: $Conf"
     } else {
         $add = @('locale', 'llm-pi-ai', 'ru-media' | Where-Object { -not (Test-Entry $old $_) })
-        if ($add.Count) {
+        if ($add.Count -or $old.Contains($short)) {
             $backup = "$Conf.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
             Copy-Item -LiteralPath $Conf -Destination $backup
-            $text = $old.TrimEnd() + "`n"
+            $text = $old.Replace($short, $full).TrimEnd() + "`n"
             foreach ($id in $add) {
                 $head = if ($id -eq 'ru-media') { '- insert:' } else { "- id: $id" }
                 $text += [regex]::Match($new, "(?ms)^$head\n.*?(?=^[-#]|\z)").Value
             }
             [IO.File]::WriteAllText($Conf, $text, $Utf8)
-            Write-Host "Добавлено: $($add -join ', '). Прежние настройки сохранены в $backup"
+            if ($add.Count) { Write-Host "Добавлено: $($add -join ', ')." }
+            Write-Host "Настройки обновлены, прежние сохранены в $backup"
         }
         if ([IO.File]::ReadAllText($Conf) -notmatch 'api\.openuncensored\.com') {
             Write-Host 'У вас уже настроены свои поставщики моделей, их я не менял.'

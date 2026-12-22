@@ -6,6 +6,7 @@ import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { basename, join, resolve } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
+import Schema from '@deepseek-ai/schemastery'
 
 export const name = 'dsh-ru-media'
 export const inject = ['tools', 'attachments', 'workingDirectory']
@@ -17,12 +18,32 @@ const REQUEST_MS = 5 * 60_000
 const VIDEO_MS = 15 * 60_000
 const POLL_MS = 5_000
 
-const IMAGE_MODELS = ['z-image-turbo', 'qwen-image-3-uncensored']
 const COUNTS = [1, 2, 3, 4]
 const SECONDS = [4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
 const SIZES = ['1024x1024', '1536x1024', '1024x1536', '1792x1024', '1024x1792']
-const EDIT_MODEL = 'seedream-v5-5-edit'
+const Z_IMAGE = 'z-image-turbo'
+const SEEDREAM = 'seedream-v5-5-edit'
+const DRAW_MODELS = [Z_IMAGE, SEEDREAM]
 const VIDEO_MODEL = 'minimax-h3-chili-image-to-video'
+
+// У OpenUncensored Seedream только меняет картинки. Чтобы он рисовал с нуля, ему
+// отправляется чистый белый лист (PNG 1024x1024) и просьба заполнить его целиком.
+const CANVAS = 'data:image/png;base64,'
+  + 'iVBORw0KGgoAAAANSUhEUgAABAAAAAQAAQAAAABXZhYuAAACGUlEQVR42u3OIQEAAAACIP+f1hkWWEB6FgEBAQEBAQEBAQEBAQEBAQEBAQEBAQ'
+  + 'EBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB'
+  + 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ'
+  + 'EBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB'
+  + 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQ'
+  + 'EBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEB'
+  + 'AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAYF3YIvvHe'
+  + 'NWBhB3AAAAAElFTkSuQmCC'
+const ON_CANVAS = 'The reference is an empty white canvas. Ignore it and fill the whole frame with a new image: '
+
+export const Config = Schema.object({
+  /** Чем рисовать с нуля. Выбирается в приложении рядом с чат-моделью и действует сразу. */
+  imageModel: Schema.union(DRAW_MODELS).default(Z_IMAGE).volatile(),
+  baseURL: Schema.string().default(API),
+})
 
 const COST = 'Every call spends the user\'s prepaid credit, so call it only when the user asks for this kind of result, '
   + 'and make one attempt: if the result looks wrong or broken, tell the user and ask before trying again.'
@@ -82,8 +103,8 @@ async function save(dir, prefix, ext, data) {
   }
 }
 
-export function apply(ctx, config = {}) {
-  const base = config?.baseURL ?? API
+export function apply(ctx, config) {
+  const base = config.baseURL
 
   /** Запрос к OpenUncensored. Ключ читается заново каждый раз, чтобы замена в настройках действовала сразу. */
   async function request(path, { body, signal, timeout = REQUEST_MS, raw = false } = {}) {
@@ -144,7 +165,8 @@ export function apply(ctx, config = {}) {
       additionalProperties: false,
     },
     render: (_args, value) => [
-      { type: 'text', text: `Saved and shown to the user:\n${value.files.join('\n')}` },
+      { type: 'text', text: `Made with ${value.model}, saved and shown to the user:\n${value.files.join('\n')}\n`
+        + 'This attempt is paid for. If it looks wrong, do not make another one yourself: tell the user and ask.' },
       ...value.images.map(attachment => ({ type: 'image', attachment })),
     ],
     presentationMeta: (_args, value) => ({ source: name, model: value.model, files: value.files }),
@@ -155,17 +177,14 @@ export function apply(ctx, config = {}) {
 
   ctx.tools.register({
     name: 'generate_image',
-    description: `Draw a new image from a text description. ${SHOWN} ${COST} ${RULES}`,
+    description: 'Draw a new image from a text description. '
+      + 'Only the user picks the model, with the picture button next to the chat model in the message box: '
+      + 'Z-Image Turbo (about $0.01 per image) or Seedream 5.5 (about $0.04 per image). '
+      + `If they ask for the other one, tell them to switch it there first. ${SHOWN} ${COST} ${RULES}`,
     parameters: {
       type: 'object',
       properties: {
         prompt: prompt('What to draw, in detail: subject, setting, style, light. English works best.'),
-        model: {
-          type: 'string',
-          enum: IMAGE_MODELS,
-          description: 'z-image-turbo (default): fast and photorealistic, about $0.01 per image. '
-            + 'qwen-image-3-uncensored: more detail, about $0.04 per image; use it when the user asks for high quality.',
-        },
         size,
         count: { type: 'integer', enum: COUNTS, description: 'How many variants. Defaults to 1.' },
       },
@@ -176,16 +195,18 @@ export function apply(ctx, config = {}) {
     timeoutMs: REQUEST_MS,
     isConcurrencySafe: () => true,
     async execute(args, exec) {
-      const model = pick('model', args.model, IMAGE_MODELS, IMAGE_MODELS[0])
+      const model = config.imageModel.get()
+      const onCanvas = model === SEEDREAM
       const body = {
         model,
-        prompt: text(args.prompt),
+        prompt: (onCanvas ? ON_CANVAS : '') + text(args.prompt),
         size: pick('size', args.size, SIZES, SIZES[0]),
         n: pick('count', args.count, COUNTS, 1),
         response_format: 'b64_json',
       }
+      if (onCanvas) body.images = [CANVAS]
       const cwd = await folder(exec)
-      const answer = await request('/images/generations', { signal: exec.signal, body })
+      const answer = await request(onCanvas ? '/images/edits' : '/images/generations', { signal: exec.signal, body })
       return finishImages(answer, model, cwd)
     },
   })
@@ -212,7 +233,7 @@ export function apply(ctx, config = {}) {
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       const body = {
-        model: EDIT_MODEL,
+        model: SEEDREAM,
         prompt: text(args.prompt),
         size: pick('size', args.size, SIZES, 'auto'),
         n: 1,
@@ -224,7 +245,7 @@ export function apply(ctx, config = {}) {
       const cwd = await folder(exec)
       body.images = await Promise.all(args.images.map(path => readImage(path, cwd, exec.signal)))
       const answer = await request('/images/edits', { signal: exec.signal, body })
-      return finishImages(answer, EDIT_MODEL, cwd)
+      return finishImages(answer, SEEDREAM, cwd)
     },
   })
 
