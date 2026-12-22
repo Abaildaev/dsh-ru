@@ -25,7 +25,7 @@ const EDIT_MODEL = 'seedream-v5-5-edit'
 const VIDEO_MODEL = 'minimax-h3-chili-image-to-video'
 
 const COST = 'Every call spends the user\'s prepaid credit, so call it only when the user asks for this kind of result, '
-  + 'and do not repeat a successful call to improve it unless the user asks.'
+  + 'and make one attempt: if the result looks wrong or broken, tell the user and ask before trying again.'
 const RULES = 'The provider forbids sexual content involving minors, and images of real people made without their consent.'
 const SHOWN = 'The result is saved to a file and shown to the user in the chat automatically: '
   + 'do not call `present` or `read_image` for it, just describe it briefly.'
