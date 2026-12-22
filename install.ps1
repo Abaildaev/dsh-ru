@@ -1,17 +1,21 @@
-﻿# Ставит официальный DeepSeek Harness для Windows и добавляет русский язык и модели OpenUncensored.
-# -Silent: установка без окон. -NoOpen: не запускать приложение в конце.
+﻿# Ставит официальный DeepSeek Harness для Windows и добавляет русский язык, модели OpenUncensored,
+# картинки и видео. Спрашивает ключи, чтобы не нужно было входить в аккаунт DeepSeek.
+# -Silent: установка без окон. -NoOpen: не запускать приложение в конце. -Branch: ветка репозитория.
 # Файл сохранён в UTF-8 с BOM: без него Windows PowerShell 5.1 портит русский текст.
-param([switch]$Silent, [switch]$NoOpen)
+param([switch]$Silent, [switch]$NoOpen, [string]$Branch = 'main')
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue' # с индикатором загрузка в PowerShell 5.1 идёт в разы медленнее
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor 3072 # TLS 1.2
 
 $AppUrl = 'https://download.deepseek.com/desktop/dsh-latest-windows-x64.exe'
-$ConfigUrl = 'https://raw.githubusercontent.com/Abaildaev/dsh-ru/main/cordis.patch.yml'
+$RepoUrl = "https://raw.githubusercontent.com/Abaildaev/dsh-ru/$Branch"
+$Files = 'cordis.patch.yml', 'dsh-ru-media/package.json', 'dsh-ru-media/index.js', 'dsh-ru-media/client.js'
 $Publisher = 'Hangzhou DeepSeek Artificial Intelligence Co., Ltd.'
 $DataDir = if ($env:DSH_HOME) { $env:DSH_HOME } else { Join-Path $env:USERPROFILE '.dsh' }
-$Conf = Join-Path $DataDir 'profiles\desktop\cordis.patch.yml'
+$ProfileDir = Join-Path $DataDir 'profiles\desktop'
+$Conf = Join-Path $ProfileDir 'cordis.patch.yml'
+$Keys = Join-Path $DataDir '.credentials.yaml'
 $Utf8 = New-Object Text.UTF8Encoding $false
 
 function Stop-Install($Text) {
@@ -33,18 +37,59 @@ function Find-App {
         Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 }
 
+function Test-Entry($Text, $Id) { $Text -match "(?m)^ *- id: *['`"]?$Id['`"]? *(#.*)?\r?$" }
+
+function Test-Key($Name) {
+    (Test-Path -LiteralPath $Keys) -and [IO.File]::ReadAllText($Keys) -match "(?m)^ +['`"]?$Name['`"]? *:"
+}
+
+# Записывает ключ в хранилище приложения. Папка пользователя закрыта от других учётных записей.
+function Save-Key($Name, $Value) {
+    $text = if (Test-Path -LiteralPath $Keys) { [IO.File]::ReadAllText($Keys) -replace "`r`n", "`n" } else { "version: 1`n" }
+    $text = $text.TrimEnd("`n") + "`n"
+    $refs = [regex]::Match($text, '(?m)^refs:[ \t]*(\{\}[ \t]*)?(#.*)?\n(?=(?:[ \t]*(?:#.*)?\n)*(?<pad> *))')
+    if ($refs.Success) {
+        $pad = if ($refs.Groups['pad'].Value) { $refs.Groups['pad'].Value } else { '  ' }
+        $text = $text.Remove($refs.Index, $refs.Length).Insert($refs.Index, "refs:`n$pad${Name}: `"$Value`"`n")
+    } else {
+        $text += "refs:`n  ${Name}: `"$Value`"`n"
+    }
+    [IO.File]::WriteAllText($Keys, $text, $Utf8)
+}
+
+function Read-Key($Name, $Title) {
+    if (Test-Key $Name) { return }
+    $question = "Ключ $Title (вставьте и нажмите Enter; если его нет, просто Enter)"
+    $value = if ([Console]::IsInputRedirected) {
+        [Console]::In.ReadLine()
+    } else {
+        (New-Object Net.NetworkCredential '', (Read-Host $question -AsSecureString)).Password
+    }
+    $value = "$value" -replace '\s', ''
+    if (-not $value) { return }
+    if ($value -notmatch '^[A-Za-z0-9._-]+$') {
+        Write-Host 'Это не похоже на ключ, пропускаю. Его можно добавить в приложении.'
+        return
+    }
+    Save-Key $Name $value
+    Write-Host "Ключ $Title сохранён."
+}
+
 if (-not [Environment]::Is64BitOperatingSystem) { Stop-Install 'нужна 64-разрядная Windows.' }
 
 $temp = Join-Path ([IO.Path]::GetTempPath()) ('dsh-ru-' + [guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp | Out-Null
 try {
-    # Настройки берём из папки репозитория, а если скрипт скачан отдельно, то с GitHub.
-    $source = if ($PSScriptRoot) { Join-Path $PSScriptRoot 'cordis.patch.yml' }
-    if (-not $source -or -not (Test-Path -LiteralPath $source)) {
-        $source = Join-Path $temp 'cordis.patch.yml'
-        Invoke-WebRequest -UseBasicParsing -Uri $ConfigUrl -OutFile $source
+    # Файлы берём из папки репозитория, а если скрипт скачан отдельно, то с GitHub.
+    $source = $PSScriptRoot
+    if (-not $source -or -not (Test-Path -LiteralPath (Join-Path $source 'dsh-ru-media\index.js'))) {
+        $source = Join-Path $temp 'repo'
+        New-Item -ItemType Directory -Path (Join-Path $source 'dsh-ru-media') | Out-Null
+        foreach ($file in $Files) {
+            Invoke-WebRequest -UseBasicParsing -Uri "$RepoUrl/$file" -OutFile (Join-Path $source $file)
+        }
     }
-    $new = [IO.File]::ReadAllText($source) -replace "`r`n", "`n"
+    $new = [IO.File]::ReadAllText((Join-Path $source 'cordis.patch.yml')) -replace "`r`n", "`n"
 
     $app = Find-App
     $setup = $null
@@ -58,26 +103,48 @@ try {
     }
 
     # Настройки пишем до установки, чтобы приложение сразу открылось с ними.
-    New-Item -ItemType Directory -Force -Path (Split-Path $Conf) | Out-Null
+    $media = Join-Path $ProfileDir 'dsh-ru-media'
+    New-Item -ItemType Directory -Force -Path $media | Out-Null
+    Copy-Item -Path (Join-Path $source 'dsh-ru-media\*') -Destination $media -Force
     $old = if (Test-Path -LiteralPath $Conf) { [IO.File]::ReadAllText($Conf) } else { '' }
     $plain = $old -replace '(?m)#.*$', '' -replace '\s', ''
     if ($plain -eq '' -or $plain -eq '[]') {
         [IO.File]::WriteAllText($Conf, $new, $Utf8)
         Write-Host "Настройки добавлены: $Conf"
     } else {
-        $add = @('locale', 'llm-pi-ai' | Where-Object { $old -notmatch "(?m)^- id: *['`"]?$_['`"]? *(#.*)?\r?$" })
+        $add = @('locale', 'llm-pi-ai', 'ru-media' | Where-Object { -not (Test-Entry $old $_) })
         if ($add.Count) {
             $backup = "$Conf.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
             Copy-Item -LiteralPath $Conf -Destination $backup
             $text = $old.TrimEnd() + "`n"
-            foreach ($id in $add) { $text += [regex]::Match($new, "(?ms)^- id: $id\n.*?(?=^- |\z)").Value }
+            foreach ($id in $add) {
+                $head = if ($id -eq 'ru-media') { '- insert:' } else { "- id: $id" }
+                $text += [regex]::Match($new, "(?ms)^$head\n.*?(?=^[-#]|\z)").Value
+            }
             [IO.File]::WriteAllText($Conf, $text, $Utf8)
             Write-Host "Добавлено: $($add -join ', '). Прежние настройки сохранены в $backup"
         }
         if ([IO.File]::ReadAllText($Conf) -notmatch 'api\.openuncensored\.com') {
             Write-Host 'У вас уже настроены свои поставщики моделей, их я не менял.'
-            Write-Host "Добавьте блок openuncensored в раздел providers файла $Conf вручную: $ConfigUrl"
+            Write-Host "Добавьте блок openuncensored в раздел providers файла $Conf вручную: $RepoUrl/cordis.patch.yml"
         }
+    }
+
+    Read-Key 'OPENUNCENSORED_API_KEY' 'OpenUncensored'
+    Read-Key 'DEEPSEEK_API_KEY' 'DeepSeek'
+
+    # Без DeepSeek приложение по умолчанию всё равно обращалось бы к нему, поэтому выбираем модель OpenUncensored.
+    $text = [IO.File]::ReadAllText($Conf)
+    if ((Test-Key 'OPENUNCENSORED_API_KEY') -and [IO.File]::ReadAllText($Keys) -notmatch 'deepseek' -and
+        -not (Test-Entry $text 'agent-default-model') -and $text -match 'api\.openuncensored\.com') {
+        $text = $text.TrimEnd() + "`n" + (@(
+            '- id: agent-default-model'
+            "  name: '@deepseek-ai/dsh-agent-default-model'"
+            '  config:'
+            '    provider: openuncensored'
+            '    model: deepseek-v4.1-flash-1214-uncensored'
+        ) -join "`n") + "`n"
+        [IO.File]::WriteAllText($Conf, $text, $Utf8)
     }
 
     if ($setup) {
@@ -95,7 +162,11 @@ try {
     }
     # После обычной установки приложение запускает сам установщик DeepSeek.
     if (-not $NoOpen -and ($Silent -or -not $setup)) { Start-Process -FilePath $app }
-    Write-Host 'Готово. Вставьте ключи: Настройки -> Модели -> Редактировать.' -ForegroundColor Green
+    if ((Test-Key 'OPENUNCENSORED_API_KEY') -or (Test-Key 'DEEPSEEK_API_KEY')) {
+        Write-Host 'Готово. Если приложение уже было открыто, перезапустите его.' -ForegroundColor Green
+    } else {
+        Write-Host 'Готово. Ключи не введены: добавьте их в приложении или запустите скрипт ещё раз.' -ForegroundColor Green
+    }
 } finally {
     Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }

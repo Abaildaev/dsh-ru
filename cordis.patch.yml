@@ -1,4 +1,4 @@
-# Настройки DeepSeek Harness: русский язык и модели OpenUncensored.
+# Настройки DeepSeek Harness: русский язык, модели OpenUncensored, картинки и видео.
 # Ключей здесь нет: их вводят в приложении, оно хранит их в ~/.dsh/.credentials.yaml.
 - id: locale
   name: '@deepseek-ai/dsh-client-locale'
@@ -37,3 +37,7 @@
             contextWindow: 1000000
             maxTokens: 32768
             input: [text]
+# Картинки и видео: плагин лежит в папке dsh-ru-media рядом с этим файлом.
+- insert:
+    - id: ru-media
+      name: ./dsh-ru-media/index.js
