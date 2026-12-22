@@ -1,0 +1,39 @@
+# Настройки DeepSeek Harness: русский язык и модели OpenUncensored.
+# Ключей здесь нет: их вводят в приложении, оно хранит их в ~/.dsh/.credentials.yaml.
+- id: locale
+  name: '@deepseek-ai/dsh-client-locale'
+  config:
+    preference: ru
+- id: llm-pi-ai
+  name: '@deepseek-ai/dsh-llm-pi-ai'
+  config:
+    providers:
+      openuncensored:
+        displayName: OpenUncensored
+        apiKeyEnv: OPENUNCENSORED_API_KEY
+        api: openai-completions
+        baseURL: https://api.openuncensored.com/v1
+        compat:
+          maxTokensField: max_tokens
+          supportsStore: false
+        models:
+          - id: deepseek-v4.1-flash-1214-uncensored
+            name: "DeepSeek V4.1 Flash 1214 Uncensored"
+            contextWindow: 1000000
+            maxTokens: 32768
+            input: [text, image]
+          - id: kimi-k3.1-pro-uncensored
+            name: "Kimi K3.1 Pro Uncensored"
+            contextWindow: 1000000
+            maxTokens: 32768
+            input: [text]
+          - id: muse-glimmer-1.5-30b-uncensored
+            name: "Muse Glimmer 1.5 30B Uncensored"
+            contextWindow: 262144
+            maxTokens: 32768
+            input: [text]
+          - id: glm-5.3-flash-uncensored
+            name: "GLM 5.3 Flash Uncensored"
+            contextWindow: 1000000
+            maxTokens: 32768
+            input: [text]
