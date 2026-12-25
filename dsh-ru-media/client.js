@@ -184,10 +184,27 @@ window.__ModuleLoader__.load({ id: 'dsh-ru-media', factory: (require) => {
     })
   }
 
+  // Таймер охватывает весь ход, включая вызовы инструментов. Блоки рассуждений
+  // у модели отдельные. Остальной перевод берём из встроенного русского пакета.
+  function registerRussianLabels(ctx) {
+    const id = 'ru-x-dsh'
+    ctx.effect(() => ctx.locale.addLanguage({ id, label: 'Русский (DSH RU)', fallback: 'ru' }))
+    ctx.effect(() => ctx.locale.register('chat', id, {
+      'chat.deepDiving': 'Выполняю задачу',
+      'chat.deepDivingFor': 'Выполняю задачу · {duration}',
+      'message.think': 'Рассуждение',
+    }))
+    ctx.effect(() => ctx.locale.register('model', id, {
+      'menu.effort': 'Рассуждения',
+      'trigger.ariaEffort': 'Модель {model}, рассуждения {effort}',
+    }))
+  }
+
   return {
     name: 'dsh-ru-media',
-    inject: ['slots', 'uiConversation', 'remote', 'remote.workspaceFiles', 'remote.settings'],
+    inject: ['locale', 'slots', 'uiConversation', 'remote', 'remote.workspaceFiles', 'remote.settings'],
     apply(ctx, config) {
+      registerRussianLabels(ctx)
       const picker = {
         subscribe: listener => config.imageModel.subscribe(listener),
         getModel: () => NAMES[config.imageModel.getSnapshot()] ? config.imageModel.getSnapshot() : 'z-image-turbo',

@@ -44,7 +44,7 @@ fi
 
 # Печатает одну запись верхнего уровня из cordis.patch.yml.
 block() { awk -v id="$1" '/^#/{next} /^- /{p=($2=="id:" && $3==id) || ($2=="insert:" && id=="ru-media")} p' "$SRC"; }
-has() { grep -Eq "^ *- id: *['\"]?$1['\"]? *(#.*)?$" "$CONF"; }
+has() { grep -Eq "^ *- id: *['\"]?$1['\"]?[[:space:]]*(#.*)?$" "$CONF"; }
 
 mkdir -p "$PROFILE/dsh-ru-media"
 cp "$REPO"/dsh-ru-media/* "$PROFILE/dsh-ru-media/"
@@ -53,26 +53,58 @@ cp "$REPO"/dsh-ru-media/* "$PROFILE/dsh-ru-media/"
 SHORT='name: ./dsh-ru-media/index.js'
 FULL="name: file://$(perl -e '$_ = shift; s/([^A-Za-z0-9\/._~-])/sprintf("%%%02X", ord $1)/ge; print' \
   "$(cd "$PROFILE/dsh-ru-media" && pwd)/index.js")"
+# Обновляем запись из прежней сборки. Сохраняем остальные поля модели и
+# не переписываем вручную заданные уровни, настройки совместимости или язык.
+upgrade_profile() {
+  SHORT="$SHORT" FULL="$FULL" perl -0777 -e '
+    use strict;
+    my ($src, $text) = (scalar <>, scalar <>);
+    $text =~ s/\Q$ENV{SHORT}\E/$ENV{FULL}/g;
+    my ($options) = $src =~ /^(            compat:\n              thinkingFormat: deepseek\n            reasoningEfforts:\n(?:              [^\n]+\n)+)/m;
+    die "Missing DeepSeek options" unless $options;
+    my ($route) = $text =~ /^(      openuncensored: *\n(?: {8}[^\n]*\n| *\n| *#[^\n]*\n)+)/m;
+    if ($route && $route =~ /^        models: *$/m
+        && $route =~ /^        api: ["\x27]?openai-completions["\x27]? *$/m
+        && $route =~ m{^        baseURL: ["\x27]?https://api\.openuncensored\.com/v1/?["\x27]? *$}m
+        && $route !~ /^(?:        (?:reasoning|modelOverrides)|          thinkingFormat):/m) {
+      my ($model) = $route =~ /^(          - id: ["\x27]?deepseek-v4\.1-flash-1214-uncensored["\x27]? *\n(?: {12}[^\n]*\n| *\n| *#[^\n]*\n)*)/m;
+      if ($model && $model !~ /^            (?:compat|reasoningEfforts):/m) {
+        my $updated = $route;
+        $updated =~ s/\Q$model\E/$model$options/;
+        $text =~ s/\Q$route\E/$updated/;
+        $text =~ s/^(- id: locale *\n(?:  [^\n]*\n)*?    preference: )ru *$/${1}ru-x-dsh/m if $text =~ /^    - id: ru-media *$/m;
+      }
+    }
+    print $text;
+  ' "$SRC" "$1"
+}
+
 if [ ! -f "$CONF" ] || [ -z "$(sed -E 's/#.*//' "$CONF" | tr -d '[:space:]' | sed 's/^\[\]$//')" ]; then
-  cp "$SRC" "$CONF"
+  SHORT="$SHORT" FULL="$FULL" perl -pe 's/\Q$ENV{SHORT}\E/$ENV{FULL}/g' "$SRC" > "$CONF"
   echo "Настройки добавлены: $CONF"
 else
   add=()
   for id in locale llm-pi-ai ru-media; do has "$id" || add+=("$id"); done
-  if [ "${#add[@]}" -gt 0 ] || grep -qF "$SHORT" "$CONF"; then
+  staged="$(mktemp "$CONF.XXXXXX")"
+  { cat "$CONF"; [ -z "$(tail -c 1 "$CONF")" ] || echo; } | sed $'s/\r$//' > "$staged"
+  for id in ${add[@]+"${add[@]}"}; do block "$id" >> "$staged"; done
+  updated="$(mktemp "$CONF.XXXXXX")"
+  upgrade_profile "$staged" > "$updated"
+  rm -f "$staged"
+  if ! cmp -s "$CONF" "$updated"; then
     backup="$CONF.backup-$(date +%Y%m%d-%H%M%S)"
     cp -p "$CONF" "$backup"
-    [ -z "$(tail -c 1 "$CONF")" ] || echo >> "$CONF"
-    for id in ${add[@]+"${add[@]}"}; do block "$id" >> "$CONF"; done
+    mv "$updated" "$CONF"
     [ "${#add[@]}" = 0 ] || echo "Добавлено: ${add[*]}."
     echo "Настройки обновлены, прежние сохранены в $backup"
+  else
+    rm -f "$updated"
   fi
   if ! grep -q 'api.openuncensored.com' "$CONF"; then
     echo "У вас уже настроены свои поставщики моделей, их я не менял."
     echo "Добавьте блок openuncensored из $SRC в раздел providers файла $CONF вручную."
   fi
 fi
-SHORT="$SHORT" FULL="$FULL" perl -pi -e 's/\Q$ENV{SHORT}\E/$ENV{FULL}/' "$CONF"
 
 has_key() { [ -f "$KEYS" ] && grep -Eq "^ +['\"]?$1['\"]? *:" "$KEYS"; }
 

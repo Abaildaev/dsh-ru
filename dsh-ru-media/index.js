@@ -9,7 +9,7 @@ import { setTimeout as sleep } from 'node:timers/promises'
 import Schema from '@deepseek-ai/schemastery'
 
 export const name = 'dsh-ru-media'
-export const inject = ['tools', 'attachments', 'workingDirectory']
+export const inject = ['tools', 'attachments', 'workingDirectory', 'systemPrompt']
 
 const API = 'https://api.openuncensored.com/v1'
 const KEY = 'OPENUNCENSORED_API_KEY'
@@ -105,6 +105,21 @@ async function save(dir, prefix, ext, data) {
 
 export function apply(ctx, config) {
   const base = config.baseURL
+
+  // Глубину рассуждений задаёт API. Объём поиска агент выбирает отдельно.
+  // Пустая секция снимает подсказку при смене модели или уровня в этом чате.
+  ctx.systemPrompt.section({
+    name: 'dsh-ru:quick-response',
+    order: 10210,
+    text: ({ modelSelection: selection }) => {
+      if (selection?.provider !== 'openuncensored' || selection.model !== 'deepseek-v4.1-flash-1214-uncensored'
+          || (selection.reasoningEffort ?? 'off') !== 'off') return ''
+      return 'Answer simple requests directly. Use the web when requested or needed for accurate, current information. '
+        + 'Keep research proportional to the task. Stop searching when you have sufficient evidence. '
+        + 'Avoid repeating commands or searches that add no information. Complete and verify requested work, '
+        + 'including in-depth research when the user asks for it.'
+    },
+  })
 
   /** Запрос к OpenUncensored. Ключ читается заново каждый раз, чтобы замена в настройках действовала сразу. */
   async function request(path, { body, signal, timeout = REQUEST_MS, raw = false } = {}) {

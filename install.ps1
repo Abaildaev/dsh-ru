@@ -39,6 +39,24 @@ function Find-App {
 
 function Test-Entry($Text, $Id) { $Text -match "(?m)^ *- id: *['`"]?$Id['`"]? *(#.*)?\r?$" }
 
+# Обновляем запись из прежней сборки, сохраняя пользовательские параметры.
+function Update-DeepSeekProfile([string]$Text, [string]$Template) {
+    $options = [regex]::Match($Template, '(?m)^            compat:\n              thinkingFormat: deepseek\n            reasoningEfforts:\n(?:              [^\n]+\n)+')
+    if (-not $options.Success) { throw 'В шаблоне отсутствуют уровни рассуждения DeepSeek.' }
+    $route = [regex]::Match($Text, '(?m)^      openuncensored: *\n(?: {8}[^\n]*\n| *\n| *#[^\n]*\n)+')
+    if (-not $route.Success -or $route.Value -cnotmatch '(?m)^        models: *$' -or
+        $route.Value -cnotmatch '(?m)^        api: ["\x27]?openai-completions["\x27]? *$' -or
+        $route.Value -cnotmatch '(?m)^        baseURL: ["\x27]?https://api\.openuncensored\.com/v1/?["\x27]? *$' -or
+        $route.Value -cmatch '(?m)^(?:        (?:reasoning|modelOverrides)|          thinkingFormat):') { return $Text }
+    $model = [regex]::Match($route.Value, '(?m)^          - id: ["\x27]?deepseek-v4\.1-flash-1214-uncensored["\x27]? *\n(?: {12}[^\n]*\n| *\n| *#[^\n]*\n)*')
+    if (-not $model.Success -or $model.Value -cmatch '(?m)^            (?:compat|reasoningEfforts):') { return $Text }
+    $Text = $Text.Insert($route.Index + $model.Index + $model.Length, $options.Value)
+    if ($Text -cmatch '(?m)^    - id: ru-media *$') {
+        $Text = $Text -creplace '(?m)^(- id: locale *\n(?:  [^\n]*\n)*?    preference: )ru *$', '${1}ru-x-dsh'
+    }
+    return $Text
+}
+
 function Test-Key($Name) {
     (Test-Path -LiteralPath $Keys) -and [IO.File]::ReadAllText($Keys) -match "(?m)^ +['`"]?$Name['`"]? *:"
 }
@@ -91,7 +109,7 @@ try {
     }
     # С коротким путём к плагину приложение не сохраняет выбор модели для картинок, поэтому пишем полный адрес.
     $short = 'name: ./dsh-ru-media/index.js'
-    $full = 'name: ' + ([Uri](Join-Path $ProfileDir 'dsh-ru-media\index.js')).AbsoluteUri
+    $full = 'name: ' + [Uri]::new((Join-Path $ProfileDir 'dsh-ru-media\index.js'), [UriKind]::Absolute).AbsoluteUri
     $new = ([IO.File]::ReadAllText((Join-Path $source 'cordis.patch.yml')) -replace "`r`n", "`n").Replace($short, $full)
 
     $app = Find-App
@@ -116,14 +134,15 @@ try {
         Write-Host "Настройки добавлены: $Conf"
     } else {
         $add = @('locale', 'llm-pi-ai', 'ru-media' | Where-Object { -not (Test-Entry $old $_) })
-        if ($add.Count -or $old.Contains($short)) {
+        $text = ($old.Replace($short, $full) -replace "`r`n", "`n").TrimEnd("`n") + "`n"
+        foreach ($id in $add) {
+            $head = if ($id -eq 'ru-media') { '- insert:' } else { "- id: $id" }
+            $text += [regex]::Match($new, "(?ms)^$head\n.*?(?=^[-#]|\z)").Value
+        }
+        $text = Update-DeepSeekProfile $text $new
+        if ($text -cne ($old -replace "`r`n", "`n")) {
             $backup = "$Conf.backup-$(Get-Date -Format 'yyyyMMdd-HHmmss')"
             Copy-Item -LiteralPath $Conf -Destination $backup
-            $text = $old.Replace($short, $full).TrimEnd() + "`n"
-            foreach ($id in $add) {
-                $head = if ($id -eq 'ru-media') { '- insert:' } else { "- id: $id" }
-                $text += [regex]::Match($new, "(?ms)^$head\n.*?(?=^[-#]|\z)").Value
-            }
             [IO.File]::WriteAllText($Conf, $text, $Utf8)
             if ($add.Count) { Write-Host "Добавлено: $($add -join ', ')." }
             Write-Host "Настройки обновлены, прежние сохранены в $backup"

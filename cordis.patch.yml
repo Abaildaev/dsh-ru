@@ -3,7 +3,7 @@
 - id: locale
   name: '@deepseek-ai/dsh-client-locale'
   config:
-    preference: ru
+    preference: ru-x-dsh
 - id: llm-pi-ai
   name: '@deepseek-ai/dsh-llm-pi-ai'
   config:
@@ -22,6 +22,13 @@
             contextWindow: 1000000
             maxTokens: 32768
             input: [text, image]
+            compat:
+              thinkingFormat: deepseek
+            reasoningEfforts:
+              "off": null
+              low: low
+              high: high
+              max: max
           - id: kimi-k3.1-pro-uncensored
             name: "Kimi K3.1 Pro Uncensored"
             contextWindow: 1000000
